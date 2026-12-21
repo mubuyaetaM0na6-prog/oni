@@ -122,7 +122,6 @@ function sky(){
   if(s[3]>(quick?.998:.988))sparkle(x,y,r*.85,a*.74);
   c.fillStyle=s[4]>.6?'#f8fcff':'#b7d9ff';c.globalAlpha=a;c.fillRect(x,y,r,r);c.globalAlpha=1
  }
- if(ghost){c.save();c.globalCompositeOperation='screen';c.globalAlpha=.205;c.drawImage(ghost,0,0,W,H);c.restore()}
 }
 // Individual faces have their own frost, edge and material response.
 let batch=buildings;
@@ -219,9 +218,9 @@ function originScene(){
  }
 }
 let tinted,layout;
-function startSpace(){
+function startSpace(structuresOnly=false){
  tinted=null;layout=space.layout||world;
- if(space.color){
+ if(space.color&&!structuresOnly){
   tinted=surface(1600,1000);
   let t=tinted.getContext('2d');
   t.filter='hue-rotate('+space.color+'deg) saturate(.78)';t.drawImage(textures.sky,0,0,1600,1000)
@@ -329,7 +328,7 @@ function paint(q){
  c.globalAlpha=1;
 }
 function backdrop(){
- c=under;sky();adjacent();let q=[];gather(buildings,q);
+ c=under;sky();if(outerScene)drawOuter();adjacent();let q=[];gather(buildings,q);
  for(let cell of chunks.values()){let a=camera(cell.p),z=a[2];if(z> -29&&z<128&&abs(a[0])<halfX/F*z+43&&abs(a[1])<halfY/F*z+43)gather(cell.arr,q)}
  projections=q.sort((a,b)=>b.z-a.z);for(let f of projections)paint(f);
  if(layout==='root'){
@@ -517,6 +516,7 @@ function frame(now){
   if(mode==='current')current(halfX,halfY,min(W*.36,H*.38),true);
   if(mode==='sound'||mode==='audio')resonance(halfX,halfY,min(W*.32,H*.31),0,true)
  }
+ if(shiftFx)composeShift(now)
 }
 
 let seaAngle=0,seaLast=0;
@@ -599,6 +599,7 @@ function initSpace(id){
  $('where').firstElementChild.textContent=space.name;
  $('back').hidden=id==='root';$('add').hidden=false;$('locator').hidden=false;
  labels();hints();orient();startSpace();
+ outerScene=state.trail.length?sceneOf(state.trail.at(-1)):null;
 }
 function launch(){
  state=seed();
@@ -609,6 +610,131 @@ Promise.all(Object.entries(texSrc).map(async ([k,x])=>{
  let img=new Image();img.src='data:image/webp;base64,'+x;await img.decode();textures[k]=img
 })).then(launch).catch(e=>{warning('Could not start 0ni. '+e.message);console.error(e)});
 
+
+// The enclosing space keeps living behind the current one: faint, distant and softened.
+let outerScene=null,outerPose=null;
+const outerCanvas=surface(1,1),outerCtx=outerCanvas.getContext('2d');
+function sceneOf(id){
+ const keep={space,world,buildings,chunks,layout,tinted,batch};
+ space=state.worlds[id];world=id;chunks=new Map();startSpace(true);
+ const sc={id,layout,buildings,chunks,cam:space.cam,items:space.items};
+ ({space,world,buildings,chunks,layout,tinted,batch}=keep);dirty=true;
+ return sc
+}
+function drawOuter(){
+ if(quick&&outerPose&&outerPose.scene===outerScene){
+  // While moving, slide the last outer view to follow the turn; it is redrawn once you stop.
+  let dx=-(cam.yaw-outerPose.yaw)*F,dy=(cam.pitch-outerPose.pitch)*F;
+  blendOuter(dx,dy);return
+ }
+ const o=outerScene,pc=o.cam,inner=cam,keep={buildings,chunks,layout,batch,quick};
+ // Looking around inside turns the outer world with you; moving inside barely moves it.
+ cam={pos:add(pc.pos,mul(rot(inner.pos,pc.yaw),.06)),yaw:pc.yaw+inner.yaw,pitch:clamp(pc.pitch+inner.pitch,-1.535,1.535)};
+ orient();buildings=o.buildings;chunks=o.chunks;layout=o.layout;quick=true;
+ let w=max(1,round(W*D*.5)),h=max(1,round(H*D*.5));
+ if(outerCanvas.width!==w||outerCanvas.height!==h){outerCanvas.width=w;outerCanvas.height=h}
+ outerCtx.setTransform(1,0,0,1,0,0);outerCtx.clearRect(0,0,w,h);outerCtx.setTransform(D*.5,0,0,D*.5,0,0);
+ c=outerCtx;adjacent();
+ let q=[];gather(buildings,q);
+ for(let cell of chunks.values()){let a=camera(cell.p),z=a[2];if(z> -29&&z<128&&abs(a[0])<halfX/F*z+43&&abs(a[1])<halfY/F*z+43)gather(cell.arr,q)}
+ q.sort((a,b)=>b.z-a.z);for(let f of q)paint(f);
+ c.save();c.globalCompositeOperation='lighter';
+ for(let it of o.items){
+  let p=camera(it.pos);if(p[2]<.8)continue;
+  let [x,y,z]=project(p),k=F/z*(it.scale||1);
+  if(x<-4*k||x>W+4*k||y<-4*k||y>H+4*k)continue;
+  halo(x,y,k*2.3,'120,190,255',.45);halo(x,y,k*.55,'205,238,255',.55)
+ }
+ c.restore();
+ cam=inner;orient();({buildings,chunks,layout,batch,quick}=keep);c=under;
+ outerPose={scene:o,yaw:cam.yaw,pitch:cam.pitch};blendOuter(0,0)
+}
+function blendOuter(dx,dy){
+ // Seen through the membrane of the current space: softened, cold and dimmer than anything here.
+ c.save();c.globalCompositeOperation='screen';
+ if('filter' in c){c.filter='blur(1.4px) saturate(.55) brightness(1.5)';c.globalAlpha=.62}else c.globalAlpha=.55;
+ c.drawImage(outerCanvas,dx,dy,W,H);c.restore()
+}
+
+// Reality shift: the view fractures and falls away losing definition,
+// then the destination assembles around you from the edges inward.
+let shiftFx=null;
+const freshC=surface(1,1),freshX=freshC.getContext('2d'),newSoft=surface(1,1),tinyC=surface(1,1),tinyX=tinyC.getContext('2d');
+function snapshot(){let s=surface(scene.width,scene.height);s.getContext('2d').drawImage(scene,0,0);return s}
+function fit(cv){if(cv.width!==scene.width||cv.height!==scene.height){cv.width=scene.width;cv.height=scene.height}}
+function soften(src,dst){
+ let w=max(8,round(W/16)),h=max(6,round(H/16));
+ if(tinyC.width!==w||tinyC.height!==h){tinyC.width=w;tinyC.height=h}
+ tinyX.drawImage(src,0,0,w,h);fit(dst);
+ let g=dst.getContext('2d'),X=dst.width,Y=dst.height;
+ g.globalAlpha=1;g.drawImage(tinyC,0,0,X,Y);
+ g.globalAlpha=.5;g.drawImage(tinyC,-X*.05,Y*.004,X*1.1,Y);
+ g.globalAlpha=1;return dst
+}
+function fracture(ox,oy){
+ const r=Math.random,cols=W>H?7:5,rows=W>H?5:8,P=[],pieces=[];
+ for(let j=0;j<=rows;j++){
+  let line=[];
+  for(let i=0;i<=cols;i++){
+   let x=i/cols*W,y=j/rows*H;
+   if(i>0&&i<cols)x+=(r()-.5)*W/cols*.75;
+   if(j>0&&j<rows)y+=(r()-.5)*H/rows*.75;
+   line.push([x,y])
+  }P.push(line)
+ }
+ let far=0;
+ for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+  let a=P[j][i],b=P[j][i+1],d=P[j+1][i+1],e=P[j+1][i];
+  let polys=r()<.55?(r()<.5?[[a,b,d],[a,d,e]]:[[a,b,e],[b,d,e]]):[[a,b,d,e]];
+  for(let p of polys){
+   let m=[p.reduce((s,v)=>s+v[0],0)/p.length,p.reduce((s,v)=>s+v[1],0)/p.length];
+   let dx=m[0]-ox+(r()-.5)*W*.12,dy=m[1]-oy+(r()-.5)*H*.12,l=hypot(dx,dy)||1;
+   let dist=hypot(m[0]-ox,m[1]-oy);far=max(far,dist);
+   pieces.push({p,m,dir:[dx/l,dy/l],dist,spin:r()-.5,depth:.6+r()*.8})
+  }
+ }
+ for(let q of pieces)q.n=q.dist/(far||1);
+ return pieces
+}
+function shift(x=halfX,y=halfY,length=1300){
+ if(!W)return;
+ let old=snapshot();
+ shiftFx={start:performance.now(),length:reduced?320:length,old,oldSoft:reduced?null:soften(old,surface(1,1)),pieces:reduced?null:fracture(x,y)};
+ $('labels').style.opacity=0
+}
+function piece(q,img,soft,dx,dy,scale,turn,alpha,blur,edge){
+ if(alpha<=.003)return;
+ c.save();c.translate(q.m[0]+dx,q.m[1]+dy);c.rotate(turn);c.scale(scale,scale);c.translate(-q.m[0],-q.m[1]);
+ path(q.p);c.clip();
+ c.globalAlpha=alpha*(1-blur);c.drawImage(img,0,0,W,H);
+ if(blur>.01){c.globalAlpha=alpha*blur;c.drawImage(soft,0,0,W,H)}
+ if(edge>.01){c.globalAlpha=alpha*edge;path(q.p);stroke('#cfe6ff',1.1)}
+ c.restore()
+}
+function composeShift(now){
+ const fx=shiftFx,t=clamp((now-fx.start)/fx.length),labelsEl=$('labels');
+ fit(freshC);freshX.drawImage(scene,0,0);
+ if(t>=1){shiftFx=null;labelsEl.style.opacity='';return}
+ if(reduced){c.globalAlpha=1-t;c.drawImage(fx.old,0,0,W,H);c.globalAlpha=1;labelsEl.style.opacity=t;return}
+ soften(freshC,newSoft);
+ c.fillStyle='#02040a';c.fillRect(0,0,W,H);
+ // While nothing is solid, the destination exists only as a haze.
+ let haze=sin(PI*clamp((t-.2)/.7));
+ if(haze>0){c.globalAlpha=haze*.42;c.drawImage(newSoft,0,0,W,H);c.globalAlpha=1}
+ // 03 Reconstitute: pieces arrive from depth, periphery first.
+ for(let q of fx.pieces){
+  let v=clamp((t-.34-(1-q.n)*.2)/.44);if(v<=0)continue;
+  let e=1-(1-v)**3,k=1-e;
+  piece(q,freshC,newSoft,-q.dir[0]*k*46*q.depth,-q.dir[1]*k*46*q.depth,1+k*.32*q.depth,k*q.spin*.42,min(1,e*1.4),k*1.2>1?1:k*1.2,k*.55)
+ }
+ // 01 Dissolve and 02 Distort: the old view breaks from the point you touched and loses definition as it falls away.
+ for(let q of fx.pieces){
+  let u=clamp((t-q.n*.2)/.48);if(u>=1)continue;
+  let e=u*u,s=clamp(u*1.7);
+  piece(q,fx.old,fx.oldSoft,q.dir[0]*e*(80+150*q.depth),q.dir[1]*e*(80+150*q.depth),1-.32*e*q.depth,e*q.spin*.65,1-u**1.5,s,min(1,u*5)*.6)
+ }
+ labelsEl.style.opacity=clamp((t-.82)/.18)
+}
 
 // Controls, selection, and camera navigation.
 let menuName='',pinch=null,objectURL=null,token=0,dbPromise=null,ambient=false,audioCtx,voices=null,fieldX=0,fieldY=0,spin=1;
@@ -733,13 +859,11 @@ function travel(){
   })
  }
 }
-function pulse(){
- if(!reduced)$('phase').animate([{opacity:.1},{opacity:.65,offset:.17},{opacity:0}],{duration:650,easing:'ease-out'})
-}
+function pulse(x,y,length){shift(x,y,length)}
 function jump(p){
  closeMenu();deselect();pressed.clear();drag=null;
  cam.pos=[...p.pos];cam.yaw=p.yaw;cam.pitch=p.pitch;
- dirty=true;orient();pulse();save();hints()
+ dirty=true;orient();pulse(halfX,halfY,950);save();hints()
 }
 function focus(o){
  let d=(o.kind==='space'?13:7)*o.scale*min(1,F/(H*.87));
@@ -891,7 +1015,8 @@ function activate(o,modifier){
  enter(o)
 }
 function enter(o){
- closeMenu();cancelDrag();pressed.clear();hover=null;selected=[];pulse();
+ let at=screenItems.find(s=>s.o===o);
+ closeMenu();cancelDrag();pressed.clear();hover=null;selected=[];pulse(at?.x,at?.y);
  let image=capture();stack.push({from:world,image});ghost=image;
  if(o.kind==='collection'||o.kind==='space'){
   if(!state.worlds[o.id])state.worlds[o.id]={name:o.name,items:[],cam:origin(),spots:[],color:(abs(hash(o.id))%81)-41};
