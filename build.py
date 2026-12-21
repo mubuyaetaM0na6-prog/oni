@@ -1,0 +1,10 @@
+import json,sys,os
+d=os.path.dirname(os.path.abspath(__file__))
+r=lambda p:open(os.path.join(d,p),encoding='utf-8').read()
+blobs=json.load(open(os.path.join(d,'assets/blobs.json')))
+js=r('src/app.js');css=r('src/style.css')
+for k,v in blobs.items(): js=js.replace(k,v); css=css.replace(k,v)
+out=r('src/shell.html').replace('/*CSS*/',css,1).replace('/*JS*/',js,1)
+os.makedirs(os.path.join(d,'dist'),exist_ok=True)
+open(os.path.join(d,'dist/index.html'),'w',encoding='utf-8').write(out)
+print('built',len(out))
