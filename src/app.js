@@ -994,7 +994,7 @@ async function renderPdf(file,ticket){
 // Sign-in uses PKCE, so the page holds no secret. Tokens stay in this browser.
 const spotKey='0ni.spotify',framed=(()=>{try{return window.top!==window}catch{return true}})();
 let spot=null,spotTimer=null;
-const spotRedirect=()=>location.origin+location.pathname;
+const spotRedirect=()=>location.origin+location.pathname.replace(/index\.html$/,'');
 const b64url=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 function spotLoad(){try{spot=JSON.parse(localStorage.getItem(spotKey))||null}catch{spot=null}}
 function spotSave(){try{localStorage.setItem(spotKey,JSON.stringify({clientId:spot.clientId,access:spot.access,refresh:spot.refresh,expires:spot.expires}))}catch{}}
