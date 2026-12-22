@@ -666,6 +666,7 @@ function initSpace(id){
  outerScene=state.trail.length?sceneOf(state.trail.at(-1)):null;
 }
 function launch(){
+ spotLoad();spotReturn().then(spotPoll);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&spot?.refresh)spotPoll()});
  state=seed();
  resize();tileStars();addEventListener('resize',resize);
  initSpace(state.current);bind();installPrivacy();requestAnimationFrame(frame);
@@ -853,7 +854,7 @@ function retune(s,m){s.mood=m;s.chordAt=0;s.drone.forEach((o,i)=>o.frequency.set
 function scoreTick(){
  let s=score;if(!s)return;let t=audioCtx.currentTime;
  if(s.world!==world){s.world=world;retune(s,moodOf(world));showPlayer()}
- let m=s.mood,level=s.paused||(track&&!track.audio.paused)?0:mode==='space'?.55:['sound','audio','video'].includes(mode)?.05:.38;
+ let m=s.mood,level=s.paused||(track&&!track.audio.paused)||spot?.now?.playing?0:mode==='space'?.55:['sound','audio','video'].includes(mode)?.05:.38;
  if(abs(level-s.level)>.01){s.level=level;s.out.gain.setTargetAtTime(level,t,.8)}
  if(s.paused){s.next=t+.5;return}
  if(t>=s.chordAt){
@@ -891,19 +892,23 @@ function stopTrack(quiet){
 }
 function nextTrack(d){if(track)playTrack(track.list,track.i+d)}
 function toggleTrack(){if(track)track.audio.paused?track.audio.play():track.audio.pause()}
-function soundButton(){$('sound').classList.toggle('active',!!score);control('sound',score?'wave':'mute',score?'Turn music off':'Turn music on',toggleAmbient)}
+function soundButton(){let on=!!(score||spot?.now?.playing||track);$('sound').classList.toggle('active',on);control('sound',on?'wave':'mute','Music',toggleAmbient)}
 
 // The player is an object in the space: a turning ring that answers the music and drifts beside you.
 let deck=null;const deckEl=document.createElement('div');deckEl.id='deck';deckEl.hidden=true;document.body.append(deckEl);
 function showPlayer(){
- deckEl.replaceChildren();if(!track&&!score){deckEl.hidden=true;return}
+ deckEl.replaceChildren();if(!track&&!score&&!spot?.now){deckEl.hidden=true;return}
  deckEl.hidden=false;
- el('span',track?track.o.name:'Score · '+(space?.name||''),'name',deckEl);
+ let sp=!track&&spot?.now;
+ el('span',track?track.o.name:sp?sp.name+' · '+sp.artist:'Score · '+(space?.name||''),'name',deckEl);
  let row=el('div','','ctl',deckEl);
  let b=(k,t,fn)=>{let x=el('button','','',row);x.innerHTML=icon(k);x.title=t;x.setAttribute('aria-label',t);x.onclick=e=>{e.stopPropagation();fn();showPlayer()}};
  if(track){
   b('prev','Previous track',()=>nextTrack(-1));b(track.audio.paused?'play':'pause',track.audio.paused?'Play':'Pause',toggleTrack);
   b('next','Next track',()=>nextTrack(1));b('close','Stop',()=>stopTrack(true))
+ }else if(sp){
+  b('prev','Previous track',()=>spotDo('/me/player/previous','POST'));b(sp.playing?'pause':'play',sp.playing?'Pause':'Play',spotToggle);
+  b('next','Next track',()=>spotDo('/me/player/next','POST'))
  }else{
   b(score.paused?'play':'pause',score.paused?'Play':'Pause',()=>score.paused=!score.paused);
   b('next','Another movement',()=>retune(score,moodOf(world+'/'+Math.random())));
@@ -911,12 +916,14 @@ function showPlayer(){
  }
 }
 function drawDeck(dt){
- if((!track&&!score)||mode==='sound'||mode==='current'){deckEl.style.visibility='hidden';deck=null;return}
+ if((!track&&!score&&!spot?.now)||mode==='sound'||mode==='current'){deckEl.style.visibility='hidden';deck=null;return}
  let portrait=W<H,doc=docMode(),target=ray(doc?(portrait?W*.5:W*.885):(portrait?W*.72:W*.87),doc?(portrait?H*.75:H*.6):(portrait?H*.7:H*.6),8);
  if(!deck)deck={pos:target,spin:0};
  deck.pos=add(deck.pos,mul(sub(target,deck.pos),min(1,dt*2.4)));deck.spin+=dt*.3;
- let amp=new Array(48).fill(0),quietNow=track?track.audio.paused:score.paused;
- if(analyser&&!quietNow){analyser.getByteFrequencyData(freq);for(let i=0;i<48;i++){let j=i<24?i:47-i;amp[i]=freq[2+j*2]/255}}
+ let sp=!track&&spot?.now,amp=new Array(48).fill(0),quietNow=track?track.audio.paused:sp?!sp.playing:score.paused;
+ // Spotify plays in its own app, so its ring breathes instead of reading the sound.
+ if(sp){if(sp.playing)for(let i=0;i<48;i++)amp[i]=max(0,.22+.3*sin(time*3.1+i*.7)*sin(time*1.27+i*.23))}
+ else if(analyser&&!quietNow){analyser.getByteFrequencyData(freq);for(let i=0;i<48;i++){let j=i<24?i:47-i;amp[i]=freq[2+j*2]/255}}
  let center=camera(deck.pos);if(center[2]<.8){deckEl.style.visibility='hidden';return}
  let [cx,cy]=project(center),k=F/center[2],tilt=.55+.18*sin(time*.27),pts=[];
  c.save();c.globalCompositeOperation='lighter';
@@ -929,6 +936,7 @@ function drawDeck(dt){
  }
  if(pts.length>2){c.globalAlpha=.5;path(pts);stroke('#bfe3ff',1);c.globalAlpha=1}
  c.restore();
+ if(sp?.art){let r=k*.62;c.save();oval(cx,cy,r,r);c.clip();c.drawImage(sp.art,cx-r,cy-r,r*2,r*2);c.restore();oval(cx,cy,r,r);stroke('#d9eeffaa',1)}
  let lab=camera(sub(deck.pos,mul(up,1.25)));
  if(lab[2]<.8){deckEl.style.visibility='hidden';return}
  let [lx,ly]=project(lab);
@@ -982,11 +990,107 @@ async function renderPdf(file,ticket){
  }catch{if(ticket===token)msg.textContent='This PDF could not be shown. Save the original to read it.'}
 }
 
+// Spotify: 0ni links to your account and controls the Spotify app; the sound itself plays there.
+// Sign-in uses PKCE, so the page holds no secret. Tokens stay in this browser.
+const spotKey='0ni.spotify',framed=(()=>{try{return window.top!==window}catch{return true}})();
+let spot=null,spotTimer=null;
+const spotRedirect=()=>location.origin+location.pathname;
+const b64url=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function spotLoad(){try{spot=JSON.parse(localStorage.getItem(spotKey))||null}catch{spot=null}}
+function spotSave(){try{localStorage.setItem(spotKey,JSON.stringify({clientId:spot.clientId,access:spot.access,refresh:spot.refresh,expires:spot.expires}))}catch{}}
+function spotForget(){spot=null;clearTimeout(spotTimer);try{localStorage.removeItem(spotKey)}catch{}showPlayer();soundButton()}
+async function spotLink(clientId){
+ let verifier=b64url(crypto.getRandomValues(new Uint8Array(48))),challenge=b64url(await crypto.subtle.digest('SHA-256',enc.encode(verifier))),state=uid();
+ try{sessionStorage.setItem('0ni.spotify.pkce',JSON.stringify({verifier,clientId,state}))}catch{notice('This browser blocks the storage Spotify sign-in needs.');return}
+ location.href='https://accounts.spotify.com/authorize?'+new URLSearchParams({client_id:clientId,response_type:'code',redirect_uri:spotRedirect(),code_challenge_method:'S256',code_challenge:challenge,state,scope:'user-read-currently-playing user-read-playback-state user-modify-playback-state'})
+}
+async function spotToken(body){
+ let r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body)});
+ if(!r.ok)throw Error('token '+r.status);return r.json()
+}
+function spotKeep(r){spot.access=r.access_token;if(r.refresh_token)spot.refresh=r.refresh_token;spot.expires=Date.now()+(r.expires_in-60)*1000;spotSave()}
+async function spotReturn(){
+ let q=new URLSearchParams(location.search),code=q.get('code');
+ if(!code&&!q.get('error'))return;
+ let pk=null;try{pk=JSON.parse(sessionStorage.getItem('0ni.spotify.pkce'));sessionStorage.removeItem('0ni.spotify.pkce')}catch{}
+ history.replaceState(null,'',spotRedirect()+location.hash);
+ if(!pk)return;
+ if(!code||q.get('state')!==pk.state){notice('Spotify was not linked.');return}
+ try{
+  let r=await spotToken({grant_type:'authorization_code',code,redirect_uri:spotRedirect(),client_id:pk.clientId,code_verifier:pk.verifier});
+  spot={clientId:pk.clientId};spotKeep(r);notice('Spotify linked')
+ }catch{spot=null;notice('Spotify could not be linked. Check the client ID and the redirect address.')}
+}
+async function spotApi(path,method='GET',again=true){
+ if(!spot?.refresh)throw Error('unlinked');
+ if(Date.now()>spot.expires){
+  try{spotKeep(await spotToken({grant_type:'refresh_token',refresh_token:spot.refresh,client_id:spot.clientId}))}
+  catch(e){if(/token 4/.test(e.message)){spotForget();notice('Spotify needs to be linked again.')}throw e}
+ }
+ let r=await fetch('https://api.spotify.com/v1'+path,{method,headers:{Authorization:'Bearer '+spot.access}});
+ if(r.status===401&&again){spot.expires=0;return spotApi(path,method,false)}
+ return r
+}
+async function spotPoll(){
+ clearTimeout(spotTimer);if(!spot?.refresh)return;
+ if(!document.hidden)try{
+  let r=await spotApi('/me/player/currently-playing'),was=spot?.now;
+  if(!spot)return;
+  if(r.status===204)spot.now=null;
+  else if(r.ok){
+   let d=await r.json(),it=d.item;
+   if(!it)spot.now=null;
+   else{
+    let url=(it.album?.images||[])[0]?.url;
+    spot.now={id:it.id,name:it.name,artist:(it.artists||[]).map(a=>a.name).join(', '),playing:!!d.is_playing,art:was?.id===it.id?was.art:null};
+    if(url&&!spot.now.art){let img=new Image();img.src=url;img.decode().then(()=>{if(spot?.now?.id===it.id)spot.now.art=img}).catch(()=>{})}
+   }
+  }
+  if(was?.id!==spot.now?.id||was?.playing!==spot.now?.playing){showPlayer();soundButton()}
+ }catch{}
+ if(spot?.refresh)spotTimer=setTimeout(spotPoll,spot.now?.playing?4000:9000)
+}
+async function spotDo(path,method){
+ try{
+  let r=await spotApi(path,method);
+  if(r.status===403)notice('Controlling Spotify needs Spotify Premium.');
+  else if(r.status===404)notice('Open Spotify on one of your devices first.');
+ }catch{notice('Spotify did not respond.')}
+ setTimeout(spotPoll,600)
+}
+function spotToggle(){
+ let n=spot.now;if(!n)return;n.playing=!n.playing;
+ spotDo(n.playing?'/me/player/play':'/me/player/pause','PUT')
+}
+
+// The waveform button opens the music menu: the generated score and Spotify.
+function musicMenu(){
+ if(mode==='sound'){player.querySelector('button')?.click();return}
+ if(!closeOrOpen('music','Music','help'))return;
+ row(score?'pause':'play',score?'Stop the generated score':'Play the generated score',()=>{closeMenu();if(score)stopScore();else startScore();soundButton();showPlayer()},score?'On':'');
+ el('p','A score generated for each space. It retunes as you move between spaces.');
+ el('hr');el('div','Spotify','sub');
+ if(spot?.refresh){
+  if(spot.now)row('wave',spot.now.name,()=>{},spot.now.playing?'Playing':'Paused');
+  else el('p','Nothing is playing in Spotify. Start something in the Spotify app and it appears in the space.');
+  row('close','Unlink Spotify',()=>{closeMenu();spotForget();notice('Spotify unlinked')},'','danger');return
+ }
+ el('p','Link your Spotify account to see what is playing and control it from the space. The music plays in the Spotify app.');
+ if(framed){el('p','Linking works when 0ni is opened from its own address, not inside another page.');return}
+ let id=field('input','Spotify client ID',spot?.clientId||'');id.maxLength=64;id.autocomplete='off';id.spellcheck=false;
+ el('p','Redirect address to add to your Spotify app:');
+ let addr=el('div','','addr');el('code',spotRedirect(),'',addr);
+ let copy=el('button','Copy','pill',addr);copy.onclick=()=>navigator.clipboard?.writeText(spotRedirect()).then(()=>notice('Address copied'),()=>notice('Copy the address by hand.'));
+ let go=el('button','Link Spotify','pill primary');
+ go.onclick=()=>{let v=id.value.trim();if(!/^[0-9a-f]{32}$/i.test(v)){notice('Enter the 32-character client ID from your Spotify app.');id.focus();return}spotLink(v)};
+ id.onkeydown=e=>{if(e.key==='Enter')go.click()}
+}
+
 // Controls, selection, and camera navigation.
 let menuName='',pinch=null,objectURL=null,token=0,dbPromise=null,ambient=false,audioCtx,voices=null,fieldX=0,fieldY=0,spin=1;
 const pointers=new Map();
 function bind(){
- control('sound','mute','Turn music on',toggleAmbient);
+ control('sound','mute','Music',toggleAmbient);
  control('help','help','Controls (H)',help);
  control('expand','expand','Full screen (F)',fullscreen);
  control('add','plus','Add object (N)',addMenu,'Add object');
@@ -996,7 +1100,7 @@ function bind(){
  $('files').onchange=()=>{importFiles([...$('files').files]);$('files').value=''};
  document.addEventListener('fullscreenchange',()=>control('expand',document.fullscreenElement?'shrink':'expand',document.fullscreenElement?'Exit full screen':'Full screen (F)',fullscreen));
  document.addEventListener('pointerdown',e=>{
-  if(!menu.hidden&&e.target!==scene&&!menu.contains(e.target)&&!e.target.closest('#add,#where,#locator,#help'))closeMenu();
+  if(!menu.hidden&&e.target!==scene&&!menu.contains(e.target)&&!e.target.closest('#add,#where,#locator,#help,#sound'))closeMenu();
  });
  scene.onpointerdown=down;scene.onpointermove=pointerMove;scene.onpointercancel=cancelDrag;scene.onpointerup=release;
  scene.oncontextmenu=e=>{e.preventDefault();let o=hit(e.clientX,e.clientY);if(o&&mode==='space')select(o,false)};
@@ -1418,11 +1522,7 @@ function stopTone(){
  bus.gain.setTargetAtTime(0,t,.065);sources.forEach(s=>s.stop(t+.42));voices=null;
  setTimeout(()=>{filter.disconnect();bus.disconnect()},800)
 }
-function toggleAmbient(){
- if(mode==='sound'){player.querySelector('button')?.click();return}
- if(score)stopScore();else startScore();
- soundButton();showPlayer();notice(score?'Music on':'Music off')
-}
+function toggleAmbient(){musicMenu()}
 
 
 // A binary .0ni archive holds a manifest followed by original files, without base64 overhead.

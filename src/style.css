@@ -138,3 +138,6 @@ textarea{min-height:130px}
 #stage #viewer>img{width:100%;object-fit:contain;box-shadow:none}
 #stage #viewer>audio{flex:none;margin:auto}
 #deck .name{max-width:170px}
+.addr{display:flex;align-items:center;gap:8px;margin:4px 6px 14px}
+.addr code{flex:1;min-width:0;font:12px DM,monospace;color:#d6e6fb;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.addr .pill{height:34px;padding:0 14px;flex:none}
