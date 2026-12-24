@@ -17,6 +17,10 @@ const icons={
  remove:'M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7',
  play:'M6 3v18l14-9Z',prev:'M19 5 9 12l10 7ZM6 5v14',next:'M5 5l10 7-10 7ZM18 5v14',pause:'M8 5v14m8-14v14',file:'M6 3h8l5 5v13H6ZM14 3v5h5',
  image:'M3 4h18v16H3ZM4 17l6-6 4 4 2-2 5 5M15 8h.1',video:'M3 6h12v12H3Zm12 4 6-4v12l-6-4',
+ eye:'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm7 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0',rules:'M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1M15 4v4M9 10v4M17 16v4',
+ cube:'m12 3 8 4.5v9L12 21l-8-4.5v-9ZM12 12l8-4.5M12 12v9M12 12 4 7.5',turn:'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5',
+ bigger:'M4 14v6h6M20 10V4h-6M4 20l7-7M20 4l-7 7',smaller:'M10 4v6H4M14 20v-6h6M4 4l6 6M20 20l-6-6',copy:'M8 8h12v12H8ZM4 16V4h12',
+ back2:'M15 5 8 12l7 7',movein:'M3 12h11m-4-4 4 4-4 4M14 4h6v16h-6',
 };
 function icon(k){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[k]+'"/></svg>'}
 function control(id,shape,title,fn,txt=''){
@@ -38,7 +42,12 @@ function rot([x,y,z],a=0,b=0,c=0){
  let X=x*cos(a)+z*sin(a),Z=z*cos(a)-x*sin(a),Y=y*cos(b)-Z*sin(b);
  return [X*cos(c)-Y*sin(c),X*sin(c)+Y*cos(c),Z*cos(b)+y*sin(b)]
 }
-const scene=$('scene'), ctx=scene.getContext('2d',{alpha:false});
+// The GPU draws the world when it can; the canvas then carries only the objects in front of it.
+const glc=document.createElement('canvas');glc.id='world';glc.setAttribute('aria-hidden','true');
+let gl=null;
+try{if(!/[?&]flat\b/.test(location.search))gl=glc.getContext('webgl2',{antialias:false,alpha:false,depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})}catch{}
+const scene=$('scene'), ctx=scene.getContext('2d',{alpha:!!gl});
+const smoothstep=(a,b,x)=>{let t=clamp((x-a)/(b-a));return t*t*(3-2*t)};
 function surface(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
 let quick=false,refineAt=0;
 let W,H,F,D,halfX,halfY,c=ctx,time=0,prev=0,dirty=true,cache=surface(1,1),under=cache.getContext('2d');
@@ -124,8 +133,8 @@ function sky(){
  }
 }
 // Individual faces have their own frost, edge and material response.
-let batch=buildings;
-function face(p,tone,shine=0,kind=0,alpha=1,seed=0){batch.push({p,tone,shine,kind,alpha,seed,mid:mul(p.reduce(add,[0,0,0]),1/p.length)})}
+let batch=buildings,looseId=0;
+function face(p,tone,shine=0,kind=0,alpha=1,seed=0){batch.push({p,tone,shine,kind,alpha,seed,loose:looseId,mid:mul(p.reduce(add,[0,0,0]),1/p.length)})}
 function monolith(pos,w,h,d,yaw,lean,r,light=1,alpha=1){
  let tx=(x,y,z)=>add(pos,rot([w*x,h*y,d*z],yaw,.06,lean));
  let L=-.4-r()*.17,R=.42+r()*.19;
@@ -150,8 +159,9 @@ function monolith(pos,w,h,d,yaw,lean,r,light=1,alpha=1){
 function sliver(pos,s,a,r,gloss=1){
  let tx=(x,y,z)=>add(pos,rot([x*s,y*s,z*s],a*.7,r()*0.07,a));
  let p=[tx(-.25,.11,0),tx(.09,1.32,.14),tx(.28,.05,.04),tx(.04,-.51,0),tx(.11,.31,-.25)];
- let b=.09+r()*.2;
+ let b=.09+r()*.2;looseId=.03+abs(pos[0]*12.9898+pos[1]*78.233+pos[2]*37.719)%.94;
  for(let i=0;i<4;i++)face([p[i],p[(i+1)%4],p[4]],gloss*(i==1?b+ .47:b*r()),.53*r(),2,.93,r()*6);
+ looseId=0
 }
 function arch(pos,radius,thick,depth,angles,r,sections,lit=1,seg=21){
  let trans=(a,rr,z)=>add(pos,rot([cos(a)*rr,sin(a)*rr,z],...angles));
@@ -275,14 +285,19 @@ function originScene(){
 let tinted,layout;
 function startSpace(structuresOnly=false){
  tinted=null;layout=space.layout||world;
- if(space.color&&!structuresOnly){
+ if(space.color&&!structuresOnly&&!G){
   tinted=surface(1600,1000);
   let t=tinted.getContext('2d');
   t.filter='hue-rotate('+space.color+'deg) saturate(.78)';t.drawImage(textures.sky,0,0,1600,1000)
  }
- buildings=[];chunks.clear();batch=buildings;
- let r=generator(hash(layout));
- if(layout==='root'){
+ chunks.clear();
+ buildings=G?[]:structuresOf(layout,generator(hash(layout))).concat(G?[]:buildFacesAll(space));batch=buildings;
+ dirty=true
+}
+// The fixed structures of a space: its landmarks, which every visit finds in the same place.
+function structuresOf(name,r){
+ let arr=[];batch=arr;
+ if(name==='root'){
   originScene();
   // A corridor of thin suspended planes, open along the viewing axis.
   for(let i=0;i<24;i++){
@@ -302,11 +317,10 @@ function startSpace(structuresOnly=false){
  
   for(let i=0;i<4;i++)arch([-101,3,61+9*i],8+2*i,.59,1.3,[.35,.1,.9*i],r,[[0,2.7],[3,5.98]],1.2);
  }else{
-  
-  if(layout==='memory'){
+  if(name==='memory'){
    for(let i=0;i<9;i++)island([(r()-.5)*55,-5-r()*4,r()*32+12],1+r()*5,r,.05);
    arch([-12,2,44],17,.26,.5,[.46,1.05,.45],r,[[0,2.3],[2.7,5.96]],1.4)
-  }else if(layout==='prism'){
+  }else if(name==='prism'){
    for(let i=0;i<17;i++){
     let dir=i%2?1:-1;
     monolith([dir*(9+r()*18),r()*16-8,14+r()*21],.25+r()*2,11+11*r(),1.3,r()*2,.69,r,1.33,.7)
@@ -317,7 +331,17 @@ function startSpace(structuresOnly=false){
   }
   for(let i=0;i<52;i++)sliver([(r()-.5)*43,(r()-.5)*24,12+r()*25],.09+r()*.56,r()*6,r)
  }
- dirty=true
+ if(name!=='root')signature(name,r);
+ batch=buildings;return arr
+}
+// Every other space gets one structure that makes it itself.
+function signature(name,r){
+ let t=abs(hash('sig/'+name))%5,q=generator(hash('sig/'+name));
+ if(t===0)arch([0,4,70],48+q()*20,2.4,3,[q()*.3,.05,q()*.4],q,[[0,1.9],[2.25,4.3],[4.55,6.1]],1.05,9);
+ else if(t===1)for(let i=0;i<9;i++)monolith([(q()-.5)*14,-30+i*9,62+q()*6],10+q()*8,.9,7+q()*5,q()*.4+i*.21,0,q,1.1,1);
+ else if(t===2)for(let i=0;i<6;i++)platform([(q()-.5)*70,-14-q()*10,20+q()*60],12+q()*18,q,(q()-.5)*.25,q()<.4);
+ else if(t===3)stair([-6,-8,24],2.4,22,q);
+ else for(let i=0;i<14;i++){let a=i/14*TAU;monolith([sin(a)*58,-4+q()*8,cos(a)*58+20],1.2+q()*1.5,30+q()*40,1.2+q()*1.5,a,(q()-.5)*.1,q,1.15,1)}
 }
 // Stream deterministic 3D cells around the eye. Distant structures fade before eviction.
 function adjacent(){
@@ -330,20 +354,24 @@ function adjacent(){
   let arr=[];batch=arr;chunks.set(key,{arr,p});
   if(layout==='root'&&(hypot(...sub(p,[124,0,0]))<35||hypot(...sub(p,[-101,4,40]))<32))continue;
  
-  let type=r();
-  if(type<.13)arch(p,6+r()*12,.48+r(),1,[r()*3,r()*2,r()*3],r,[[0,1.88],[2.2,4.88]],.88);
-  else if(type<.33)for(let m=0;m<4;m++)monolith(add(p,[r()*11-5,r()*16-8,r()*9-4]),1+r()*3,4+r()*19,r()*2+.5,r()*2,r()-.5,r);
-  else if(type<.43)island(p,3+r()*5,r,r()*.35-.15);
-  else if(type<.62){platform(p,8+r()*16,r,(r()-.5)*.4,r()<.3);if(r()<.5)platform(add(p,[r()*20-10,6+r()*8,r()*20-10]),4+r()*8,r,(r()-.5)*.5,r()<.4)}
-  else if(type<.72)arch(p,4+r()*7,.18+r()*.3,.4+r()*.6,[r()*3,r()*2,r()*3],r,[[0,TAU-.35-r()*.8]],1.1);
-  else if(type<.82)spires(p,r);
-  else if(type<.9)stair(p,1.6+r()*1.6,8+floor(r()*8),r);
-  for(let m=0;m<12;m++)sliver(add(p,[r()*36-18,r()*36-18,r()*34-17]),.24+r()*2,r()*7,r)
+  nearCell(p,r)
  }
  for(let k of chunks.keys())if(!keep.has(k))chunks.delete(k);
  batch=buildings
 }
 
+function nearCell(p,r){
+ // On the GPU the space is seen much farther: leave more of it open.
+ let type=r();if(G&&r()<.3)type=.95;
+ if(type<.13)arch(p,6+r()*12,.48+r(),1,[r()*3,r()*2,r()*3],r,[[0,1.88],[2.2,4.88]],.88);
+ else if(type<.33)for(let m=0;m<4;m++)monolith(add(p,[r()*11-5,r()*16-8,r()*9-4]),1+r()*3,4+r()*19,r()*2+.5,r()*2,r()-.5,r);
+ else if(type<.43)island(p,3+r()*5,r,r()*.35-.15);
+ else if(type<.62){platform(p,8+r()*16,r,(r()-.5)*.4,r()<.3);if(r()<.5)platform(add(p,[r()*20-10,6+r()*8,r()*20-10]),4+r()*8,r,(r()-.5)*.5,r()<.4)}
+ else if(type<.72)arch(p,4+r()*7,.18+r()*.3,.4+r()*.6,[r()*3,r()*2,r()*3],r,[[0,TAU-.35-r()*.8]],1.1);
+ else if(type<.82)spires(p,r);
+ else if(type<.9)stair(p,1.6+r()*1.6,8+floor(r()*8),r);
+ for(let m=0;m<12;m++)sliver(add(p,[r()*36-18,r()*36-18,r()*34-17]),.24+r()*2,r()*7,r)
+}
 function gather(list,queue,lim=108){
  for(let f of list){
   let q=camera(f.mid),z=q[2];
@@ -527,7 +555,8 @@ function paper(x,y,r,type){
 function animateObjects(){
  let sorted=[];
  for(let o of space.items){
-  let p=camera(o.pos),l=o.label;
+  let at=posOf(o);transient(o,'at',at);
+  let p=camera(at),l=o.label;
   if(p[2]<.76||p[2]>96){l.hidden=true;continue}
   let [x,y,z]=project(p),k=F/z*(o.scale||1);
   if(x<-3*k||x>W+3*k||y>H+3*k||y<-3*k){l.hidden=true;continue}
@@ -537,16 +566,19 @@ function animateObjects(){
  for(let it of sorted.sort((a,b)=>b.z-a.z)){
   let {o,x,y,z,k}=it,h=k,w=k;
   let l=o.label;y+=sin(time*.52+o.phase)*k*.04;
-  let active=hover===o||selected.includes(o);
-  if(active)halo(x,y,k*2.95,'133,213,255',.25);
+  let active=hover===o||selected.includes(o)||dropTarget===o;
+  let vis=presence(o,z);
+  c.save();c.globalAlpha=vis;
+  if(active)halo(x,y,k*2.95,'133,213,255',dropTarget===o?.6:.25);
   if(o.kind==='current'){current(x,y,k);h=k;w=k}
   else if(o.kind==='space'){prism(o,k,x,y);h=2.67*k;w=1.31*k}
   else if(o.kind==='collection'){planet(x,y,k,o.phase);w=1.43*k}
   else if(o.kind==='sound'||o.kind==='audio'){resonance(x,y,k,o.phase);w=k*1.09;h=k*.91}
   else if(o.img){h=picture(o.img,x,y,k,.056*sin(o.phase+time*.18));w=k*1.15}
   else{paper(x,y,k,o.kind);h=k*(o.kind==='image'?.765:1.08)}
-  let hide=false,occluded=false;
-  for(let f of projections){
+  c.restore();
+  let hide=vis<.45,occluded=false;
+  if(!G)for(let f of projections){
    if(f.z>=z-.23||f.f.alpha<.69||x+w<f.x||x-w>f.x+f.w||y+h<f.y||y-h>f.y+f.h)continue;
    if(!occluded){c.save();c.beginPath();c.rect(x-w-4,y-h-4,w*2+8,h*2+8);c.clip();occluded=true}
    paint(f);
@@ -563,15 +595,22 @@ function animateObjects(){
  }
 }
 function frame(now){
- requestAnimationFrame(frame);if(document.hidden||now-prev<1000/(reduced&&!dirty&&!drag&&!pressed.size?12:48))return;
+ requestAnimationFrame(frame);
+ let cap=reduced&&!dirty&&!drag&&!pressed.size&&!observing?12:G?60:48;
+ if(document.hidden||now-prev<1000/cap-2)return;
  let dt=min(.09,(now-prev)/1000);prev=now;
  if(!reduced||mode==='sound'||mode==='current')time+=dt;
- move(dt);
- if(dirty&&(drag||pressed.size||now<refineAt)){quick=true;refineAt=now+133}
- else if(quick&&now>=refineAt){dirty=true;quick=false}
- if(dirty){orient();backdrop();coords()}
- c=ctx;c.drawImage(cache,0,0,W,H);
- motes();
+ move(dt);observe(dt);tendGround();
+ if(G){
+  orient();glPace(dt);glRender(now,dt);if(dirty){coords();dirty=false}
+  c=ctx;c.clearRect(0,0,W,H)
+ }else{
+  if(dirty&&(drag||pressed.size||now<refineAt)){quick=true;refineAt=now+133}
+  else if(quick&&now>=refineAt){dirty=true;quick=false}
+  if(dirty){orient();backdrop();coords()}
+  c=ctx;c.drawImage(cache,0,0,W,H);
+  motes()
+ }
  if(mode==='space'||docMode())animateObjects();
  if(docMode()){c.fillStyle='#02040a5c';c.fillRect(0,0,W,H);placeSheet(now)}
  else if(mode!=='space'){
@@ -579,7 +618,7 @@ function frame(now){
   if(mode==='current')current(halfX,halfY,min(W*.36,H*.38),true);
   if(mode==='sound'||mode==='audio')resonance(halfX,halfY,min(W*.32,H*.31),0,true)
  }
- drawDeck(dt);
+ drawDeck(dt);drawSheetEdge();
  if(shiftFx)composeShift(now)
 }
 
@@ -653,7 +692,7 @@ function labels(){
 }
 function hints(){
  hint.classList.remove('dim');clearTimeout(hintTimer);
- if(mode!=='space'||selected.length||arrange){hint.innerHTML='';return}
+ if(mode!=='space'||selected.length||arrange||building){hint.innerHTML=building&&!buildSel?'<span>Choose a form to place. Tap a form you built to change it.</span>':'';return}
  hint.innerHTML='<span class="mouse">'+icon('drag')+'Drag to look</span><b class="mouse"></b><span class="mouse">'+icon('scroll')+'Scroll to move</span><b class="mouse"></b><span class="mouse">'+icon('click')+'Click to enter</span><span class="touch">Drag to look · Pinch to move · Tap to enter</span>';
  if(!space.items.length)hint.innerHTML='<span>Drop a file or use Add object</span>'
 }
@@ -661,13 +700,22 @@ function initSpace(id){
  screenItems=[];world=state.current=id;space=state.worlds[id];cam=space.cam;mode='space';hover=null;selected=[];drag=null;pressed.clear();
  document.title=vault?'0ni · Private universe':'0ni · '+space.name;
  $('where').firstElementChild.textContent=space.name;
- $('back').hidden=id==='root';$('add').hidden=false;$('locator').hidden=false;
+ $('back').hidden=id==='root';$('add').hidden=false;$('locator').hidden=false;$('observe').hidden=false;
  labels();hints();orient();startSpace();
- outerScene=state.trail.length?sceneOf(state.trail.at(-1)):null;
+ if(G){
+  // Arriving counts as a visit: part of the distant world will have reconfigured since the last one.
+  if(rulesOf(id).shift!=='still')space.visits=(space.visits||0)+1;
+  let parent=state.trail.at(-1),keep=new Set([id,parent]);
+  for(let [k,wd] of G.worlds)if(!keep.has(k))glDrop(wd);
+  G.cur=wdOf(id);G.outer=parent?{wd:wdOf(parent),cam:state.worlds[parent].cam,items:state.worlds[parent].items}:null;
+  for(let e of G.ephemera)glFree(e.mesh);G.ephemera=[];outerScene=null
+ }else outerScene=state.trail.length?sceneOf(state.trail.at(-1)):null;
+ building=false;buildSel=null;syncBuilds(false);
 }
 function launch(){
  spotLoad();spotReturn().then(spotPoll);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&spot?.refresh)spotPoll()});
  state=seed();
+ if(gl&&glSetup()){scene.before(glc);document.body.classList.add('gpu')}else gl=null;
  resize();tileStars();addEventListener('resize',resize);
  initSpace(state.current);bind();installPrivacy();requestAnimationFrame(frame);
 }
@@ -761,8 +809,9 @@ function fracture(ox,oy){
  for(let q of pieces)q.n=q.dist/(far||1);
  return pieces
 }
-function shift(x=halfX,y=halfY,length=1300){
+function shift(x=halfX,y=halfY,length=1300,kind=1,col,size){
  if(!W)return;
+ if(G){glShift(kind,x??halfX,y??halfY,length,col,size);return}
  let old=snapshot();
  shiftFx={start:performance.now(),length:reduced?320:length,old,oldSoft:reduced?null:soften(old,surface(1,1)),pieces:reduced?null:fracture(x,y)};
  $('labels').style.opacity=0
@@ -809,8 +858,16 @@ function surfaceAt(x,y){
  return null
 }
 function teleport(x,y){
- let q=surfaceAt(x,y),d=q?max(4,q.z-max(7,q.z*.14)):60;
- jump({pos:ray(x,y,d),yaw:cam.yaw,pitch:cam.pitch},x,y)
+ if(!G){
+  let q=surfaceAt(x,y),d=q?max(4,q.z-max(7,q.z*.14)):60;
+  jump({pos:ray(x,y,d),yaw:cam.yaw,pitch:cam.pitch},x,y);return
+ }
+ let dir=unit(sub(ray(x,y,1),cam.pos)),hit=glRay(cam.pos,dir,400),pos,stand=false;
+ if(hit&&hit.n[1]>.55){pos=add(add(cam.pos,mul(dir,hit.t)),[0,1.7,0]);stand=true}
+ else if(hit)pos=add(cam.pos,mul(dir,max(3,hit.t-max(5,hit.t*.12))));
+ else pos=add(cam.pos,mul(dir,60));
+ jump({pos,yaw:cam.yaw,pitch:cam.pitch},x,y);
+ if(!stand)groundAt(pos)
 }
 
 // Generated score: every space has its own key, mode and pace, and the score retunes as you shift.
@@ -895,7 +952,7 @@ function toggleTrack(){if(track)track.audio.paused?track.audio.play():track.audi
 function soundButton(){let on=!!(score||spot?.now?.playing||track);$('sound').classList.toggle('active',on);control('sound',on?'wave':'mute','Music',toggleAmbient)}
 
 // The player is an object in the space: a turning ring that answers the music and drifts beside you.
-let deck=null;const deckEl=document.createElement('div');deckEl.id='deck';deckEl.hidden=true;document.body.append(deckEl);
+let deck=null;const deckEl=document.createElement('div');deckEl.id='deck';deckEl.hidden=true;
 function showPlayer(){
  deckEl.replaceChildren();if(!track&&!score&&!spot?.now){deckEl.hidden=true;return}
  deckEl.hidden=false;
@@ -937,33 +994,43 @@ function drawDeck(dt){
  if(pts.length>2){c.globalAlpha=.5;path(pts);stroke('#bfe3ff',1);c.globalAlpha=1}
  c.restore();
  if(sp?.art){let r=k*.62;c.save();oval(cx,cy,r,r);c.clip();c.drawImage(sp.art,cx-r,cy-r,r*2,r*2);c.restore();oval(cx,cy,r,r);stroke('#d9eeffaa',1)}
- let lab=camera(sub(deck.pos,mul(up,1.25)));
- if(lab[2]<.8){deckEl.style.visibility='hidden';return}
- let [lx,ly]=project(lab);
- deckEl.style.visibility='';deckEl.style.transform='translate3d('+round(lx)+'px,'+round(ly)+'px,0) translateX(-50%)'
+ let a=.32+.1*sin(time*.27),back=mul(forward,-1);
+ let Dn=add(mul(up,-cos(a)),mul(back,sin(a))),N=add(mul(back,cos(a)),mul(up,sin(a)));
+ let css=planeCSS(sub(deck.pos,mul(up,1.3)),right,Dn,N,deckEl.offsetWidth,deckEl.offsetHeight);
+ if(!css){deckEl.style.visibility='hidden';return}
+ stage.style.perspective=F+'px';deckEl.style.visibility='';deckEl.style.transform=css
 }
 
 // Opened documents are panels in the space: anchored where they open, face-on and sharp,
 // seen in perspective as you look or move around them.
-let sheet=null;const stage=document.createElement('div');stage.id='stage';document.body.insertBefore(stage,$('selection'));stage.append(viewer);
+let sheet=null;const stage=document.createElement('div');stage.id='stage';document.body.insertBefore(stage,$('selection'));stage.append(viewer,deckEl);
 const isDoc=k=>!['space','collection','sound','current'].includes(k),docMode=()=>mode!=='space'&&isDoc(mode);
 function dock(){if(player.parentNode!==document.body)document.body.insertBefore(player,menu)}
-function openSheet(){
+function openSheet(o){
  // Leave room for the music player: below the panel on a phone, beside it on a wide screen.
  let portrait=W<H,w=round(portrait?W*.92:min(W*.74,1000)),h=round(portrait?H*.58:H*.72),dx=portrait?0:W*.06+w/2-W/2,dy=portrait?H*.09:0;
- sheet={pos:add(cam.pos,add(mul(forward,F/100),add(mul(right,dx/100),mul(up,dy/100)))),R:[...right],Dn:mul(up,-1),N:mul(forward,-1),w,h,born:performance.now()};
+ sheet={pos:add(cam.pos,add(mul(forward,F/100),add(mul(right,dx/100),mul(up,dy/100)))),R:[...right],Dn:mul(up,-1),N:mul(forward,-1),w,h,born:performance.now(),...(o?sheetFrom(o):{from:null,s0:1})};
  viewer.style.width=w+'px';viewer.style.height=h+'px';placeSheet(sheet.born)
+}
+// The CSS transform that puts a flat element on a plane in the space, 100 pixels to a unit.
+function planeCSS(center,R,Dn,N,w,h){
+ let rel=sub(center,cam.pos);if(dot(rel,forward)<.6)return null;
+ let P=sub(rel,add(mul(R,w/200),mul(Dn,h/200))),v=d=>[dot(d,right),-dot(d,up),-dot(d,forward)];
+ let a=v(R),b=v(Dn),n=v(N);
+ return 'matrix3d('+[a[0],a[1],a[2],0,b[0],b[1],b[2],0,n[0],n[1],n[2],0,100*dot(P,right),-100*dot(P,up),F-100*dot(P,forward),1].map(x=>+x.toFixed(6)).join(',')+')'
 }
 function placeSheet(now){
  if(!sheet)return;
- let k=1-(1-clamp((now-sheet.born)/800))**3,ang=(1-k)*.6;
- let R=add(mul(sheet.R,cos(ang)),mul(sheet.N,sin(ang))),N=add(mul(sheet.N,cos(ang)),mul(sheet.R,-sin(ang)));
- let center=sub(sheet.pos,mul(sheet.N,(1-k)*2.4)),rel=sub(center,cam.pos);
- if(dot(rel,forward)<.6){viewer.style.visibility='hidden';return}
- let P=sub(rel,add(mul(R,sheet.w/200),mul(sheet.Dn,sheet.h/200))),v=d=>[dot(d,right),-dot(d,up),-dot(d,forward)];
- let a=v(R),b=v(sheet.Dn),n=v(N);
- viewer.style.visibility='';viewer.style.opacity=k;stage.style.perspective=F+'px';
- viewer.style.transform='matrix3d('+[a[0],a[1],a[2],0,b[0],b[1],b[2],0,n[0],n[1],n[2],0,100*dot(P,right),-100*dot(P,up),F-100*dot(P,forward),1].map(x=>+x.toFixed(6)).join(',')+')'
+ // Opening, the panel grows out of its object and unfolds; closing, it folds back into it.
+ let u=sheet.closing?1-clamp((now-sheet.closing)/430):clamp((now-sheet.born)/(reduced?1:900)),k=1-(1-u)**3;
+ let hinge=(1-k)*1.2,ang=(1-k)*.35,s=mix(sheet.s0,1,k);
+ let R=add(mul(sheet.R,cos(ang)),mul(sheet.N,sin(ang))),N0=add(mul(sheet.N,cos(ang)),mul(sheet.R,-sin(ang)));
+ let Dn=add(mul(sheet.Dn,cos(hinge)),mul(N0,sin(hinge))),N=add(mul(N0,cos(hinge)),mul(sheet.Dn,-sin(hinge)));
+ let center=sheet.from?add(mul(sheet.from,1-k),mul(sheet.pos,k)):sub(sheet.pos,mul(sheet.N,(1-k)*2.4));
+ let css=planeCSS(center,mul(R,s),mul(Dn,s),N,sheet.w,sheet.h);
+ if(!css){viewer.style.visibility='hidden';sheet.cur=null;return}
+ sheet.cur={center,R,Dn,N,scale:s,alpha:min(1,k*2.5)};
+ viewer.style.visibility='';viewer.style.opacity=min(1,k*2.5);stage.style.perspective=F+'px';viewer.style.transform=css
 }
 
 // PDFs are drawn page by page, so they can be read inside the space on any device.
@@ -1094,7 +1161,7 @@ function bind(){
  control('help','help','Controls (H)',help);
  control('expand','expand','Full screen (F)',fullscreen);
  control('add','plus','Add object (N)',addMenu,'Add object');
- control('back','return','Return to the previous space (Esc)',back,'<span>Return</span>');
+ control('back','return','Return to the previous space (Esc)',back,'<span>Return</span>');bindMore();
  $('home').onclick=recenter;$('where').onclick=$('locator').onclick=travel;
  $('restore').onchange=()=>{let f=$('restore').files[0];$('restore').value='';if(f)openCopy(f)};
  $('files').onchange=()=>{importFiles([...$('files').files]);$('files').value=''};
@@ -1107,7 +1174,7 @@ function bind(){
  scene.onwheel=e=>{
   e.preventDefault();if(!menu.hidden||mode!=='space'&&!docMode())return;
   let d=clamp(e.deltaY*(e.deltaMode?15:1),-200,200);
-  if(drag&&drag.o){depth(d*.016);return}
+  if(drag&&(drag.o||drag.b)){depth(d*.016);return}
   if(!drag)dolly(-d*.017);
  };
  scene.onpointerleave=()=>{if(!drag)hover=null};
@@ -1118,13 +1185,7 @@ function bind(){
  window.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('drop').hidden=true});
  window.addEventListener('drop',e=>{e.preventDefault();$('drop').hidden=true;if(mode==='space'){closeMenu();importFiles([...e.dataTransfer.files],e.clientX,e.clientY)}});
 }
-function rebuildTrail(){
- if(state.trail.length){
-  let id=state.current;
-  for(let from of state.trail){initSpace(from);backdrop();ctx.drawImage(cache,0,0,W,H);animateObjects();let image=capture();stack.push({from,image});ghost=image}
-  initSpace(id)
- }
-}
+function rebuildTrail(){stack=state.trail.map(from=>({from}))}
 function fullscreen(){
  try{let task=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();task?.catch(()=>notice('Full screen is unavailable in this browser.'))}
  catch{notice('Full screen is unavailable in this browser.')}
@@ -1166,7 +1227,7 @@ function form(title,kind,onSave,val='',body=''){
 function help(){
  if(!closeOrOpen('help','Exploring 0ni','help'))return;
  for(let [n,v] of [
- ['Look around','Drag empty space'],['Move','Scroll, pinch or WASD'],['Teleport','Double-tap empty space'],['Music','Waveform button'],['Rise / descend','E / Q'],['Move faster','Hold Shift'],['Enter an object','Click or tap'],['Return / close','Esc'],['Place an object','Drop a file or press N'],['Reposition','Drag an object'],['Change depth','Scroll while dragging'],['Select / group','Shift-click or hold'],['Travel','T or the compass'],['Recenter','Home or the 0ni mark']
+ ['Look around','Drag empty space'],['Move','Scroll, pinch or WASD'],['Teleport','Double-tap where to go'],['Observe','O or the eye'],['Rules of a space','R or the sliders'],['Music','Waveform button'],['Rise / descend','E / Q'],['Move faster','Hold Shift'],['Enter an object','Click or tap'],['Return / close','Esc'],['Place an object','Drop a file or press N'],['Reposition','Drag an object'],['Move inside','Drop it on a space'],['Change depth','Scroll while dragging'],['Select / group','Shift-click or hold'],['Travel','T or the compass'],['Recenter','Home or the 0ni mark']
  ]){let k=el('div','','keys');el('span',n,'',k);el('span',v,'',k)}
  el('hr');el('p','My universe opens a private space. Lock it before sharing this device. It locks automatically after 10 minutes without activity.');el('p','Your objects stay in this browser. Before clearing site data, use Add object → Keep a copy to export your universe.');el('p','Import a self-contained HTML file to view its code or run it. Only run files you trust.')
 }
@@ -1178,9 +1239,10 @@ function addMenu(){
  row('note','Write a note',()=>form('New note','note',(name,text)=>place('note',name,{text})));
  row('gem','Create a space',()=>form('New space','space',name=>place('space',name)));
  row('group','Start a collection',()=>form('New collection','collection',name=>place('collection',name)));
+ row('cube','Build',startBuild,'Forms');
  el('hr');row('drag','Arrange objects',()=>{closeMenu();arrange=true;toolbar()});
  row('download','Keep a copy',backups);
- el('p','Your files and layout are encrypted in this browser. Lock your universe when you finish.')
+ el('p','Your files and layout are encrypted in this browser. Lock your universe when you finish.');storageLine()
 }
 const kindIcon=o=>({current:'wave',sound:'wave',audio:'wave',collection:'group',space:'gem',image:'image',video:'video',note:'note'}[o.kind]||'file');
 function travel(){
@@ -1209,15 +1271,15 @@ function travel(){
   })
  }
 }
-function pulse(x,y,length){shift(x,y,length)}
+function pulse(x,y,length,kind,col,size){shift(x,y,length,kind,col,size)}
 function jump(p,x=halfX,y=halfY){
- closeMenu();deselect();pressed.clear();drag=null;
+ closeMenu();deselect();pressed.clear();drag=null;stopObserving();
  cam.pos=[...p.pos];cam.yaw=p.yaw;cam.pitch=p.pitch;
- dirty=true;orient();pulse(x,y,950);save();hints()
+ dirty=true;orient();pulse(x,y,G?760:950,3);save();hints()
 }
 function focus(o){
  let d=(o.kind==='space'?13:7)*o.scale*min(1,F/(H*.87));
- jump({pos:add(o.pos,[0,0,-max(5,d)]),pitch:0,yaw:0})
+ jump({pos:add(o.at||o.pos,[0,0,-max(5,d)]),pitch:0,yaw:0})
 }
 function recenter(){if(mode!=='space'){back();return}jump(origin())}
 function groupMembers(o){return o.group?space.items.filter(p=>p.group===o.group):[o]}
@@ -1232,7 +1294,8 @@ function toolbar(){
     let g=grouped?null:uid();for(let p of selected)p.group=g;save();notice(grouped?'Objects ungrouped':'Objects move together');deselect()
   });
   else button('Edit','edit',()=>options(selected[0]));
-  button('Nearer','',()=>nudge(-1.2));button('Farther','',()=>nudge(1.2))
+  button('Nearer','',()=>nudge(-1.2));button('Farther','',()=>nudge(1.2));
+  if(vault){button('','movein',()=>moveMenu([...selected])).title='Move to…';button('','remove',()=>removeMany([...selected])).title='Remove'}
  }
  let b=button('','close',deselect);b.setAttribute('aria-label','Finish arranging')
 }
@@ -1252,6 +1315,7 @@ function options(o){
  let tunes=state.worlds[o.id]?.items.filter(i=>i.kind==='audio')||[];
  if(tunes.length)row('wave','Play the music inside',()=>{closeMenu();playTrack(tunes,0)},tunes.length+' track'+(tunes.length>1?'s':''));
  if(o.fileId)row('download','Save original file',()=>download(o));
+ row('movein','Move to…',()=>moveMenu(groupMembers(o)));
  row('remove','Remove from space',()=>{
   closeOrOpen('confirm','Remove '+o.name+'?','center');
   el('p',state.worlds[o.id]?'The space and everything inside it will be removed from this browser.':'This removes the object from this browser.');
@@ -1275,7 +1339,7 @@ function hit(x,y){
  }return null
 }
 function quiet(){hint.classList.add('dim');clearTimeout(hintTimer);hintTimer=setTimeout(()=>hint.classList.remove('dim'),2200)}
-function dolly(d){refineAt=performance.now()+144;cam.pos=add(cam.pos,mul(forward,d));quiet();later()}
+function dolly(d){refineAt=performance.now()+144;cam.pos=add(cam.pos,mul(forward,d*stride()));quiet();later()}
 function nudge(amount){
  if(!selected.length)return;
  amount=max(amount,2.35-min(...selected.map(o=>camera(o.pos)[2])));
@@ -1289,8 +1353,9 @@ function down(e){
   if(drag)clearTimeout(drag.timer);
   pinch=spacing();drag=null;return
  }
- let x=e.clientX,y=e.clientY,o=mode==='space'?hit(x,y):null;
- drag={x,y,o,sx:x,sy:y,moved:false,id:e.pointerId,shift:e.shiftKey};
+ let x=e.clientX,y=e.clientY,b=building&&mode==='space'?pickBuild(x,y):null,o=mode==='space'&&!building?hit(x,y):null;
+ drag={x,y,o,b,sx:x,sy:y,moved:false,id:e.pointerId,shift:e.shiftKey};
+ if(b){drag.depth=camera(b.pos)[2];drag.start=ray(x,y,drag.depth);drag.from=[...b.pos];return}
  if(o){
   let members=selected.includes(o)?[...selected]:groupMembers(o);
   drag.items=members.map(v=>[v,[...v.pos]]);drag.depth=camera(o.pos)[2];drag.start=ray(x,y,drag.depth);
@@ -1300,7 +1365,11 @@ function down(e){
 function spacing(){let [a,b]=[...pointers.values()];return hypot(a[0]-b[0],a[1]-b[1])}
 function change(){
  let offset=sub(ray(drag.x,drag.y,drag.depth),drag.start);
- for(let [o,p] of drag.items)o.pos=add(p,offset)
+ if(drag.b){drag.b.pos=add(drag.from,offset);let e=builds.get(drag.b.id);if(e)e.M=buildModel(drag.b);if(!G)syncBuilds();return}
+ for(let [o,p] of drag.items)o.pos=add(p,offset);
+ // Over a space or collection, letting go moves what you carry inside it.
+ dropTarget=null;let moving=drag.items.map(i=>i[0]);
+ for(let i=screenItems.length-1;i>=0;i--){let p=screenItems[i];if(moving.includes(p.o)||!['space','collection'].includes(p.o.kind))continue;if(((drag.x-p.x)/(p.w+9))**2+((drag.y-p.y)/(p.h+9))**2<1){dropTarget=p.o;break}}
 }
 function depth(d){
  drag.depth=max(2.7,drag.depth+d);drag.moved=true;clearTimeout(drag.timer);change()
@@ -1318,17 +1387,19 @@ function pointerMove(e){
  drag.moved=true;clearTimeout(drag.timer);quiet();
  let dx=x-drag.x,dy=y-drag.y;drag.x=x;drag.y=y;
  scene.style.cursor='grabbing';
- if(drag.o){change()}
+ if(drag.o||drag.b){change()}
  else{
   cam.yaw-=dx*.0029;cam.pitch=clamp(cam.pitch+dy*.0029,-1.535,1.535);orient();later()
  }
 }
-function cancelDrag(){if(drag)clearTimeout(drag.timer);drag=null;pinch=null;pointers.clear();scene.style.cursor='grab'}
+function cancelDrag(){if(drag)clearTimeout(drag.timer);drag=null;pinch=null;dropTarget=null;pointers.clear();scene.style.cursor='grab'}
 function release(e){
  pointers.delete(e.pointerId);
  if(pinch!==null){if(pointers.size<2)pinch=null;save();return}
  if(!drag||drag.id!==e.pointerId)return;
- let d=drag;cancelDrag();if(d.hold&&!d.moved)return;
+ let d=drag,target=dropTarget;cancelDrag();if(d.hold&&!d.moved)return;
+ if(d.b){if(!d.moved){buildSel=d.b.id;buildBar()}else save();return}
+ if(d.moved&&target&&d.o){let list=d.items.map(i=>i[0]);for(let [o,p] of d.items)o.pos=p;worldFor(target);moveTo(list,target.id,target.name);return}
  if(d.moved){
   save();if(d.o)notice(!vault?'Open My universe to keep your layout.':d.items.length>1?'Group placed':'Object placed')
  }else if(d.o)activate(d.o,d.shift);
@@ -1336,18 +1407,21 @@ function release(e){
   let now=performance.now();
   if(lastTap&&now-lastTap.t<360&&hypot(d.sx-lastTap.x,d.sy-lastTap.y)<36){lastTap=null;teleport(d.sx,d.sy);return}
   lastTap={t:now,x:d.sx,y:d.sy};
-  if(arrange||selected.length)deselect()
+  if(building&&buildSel){buildSel=null;buildBar()}
+  else if(arrange||selected.length)deselect()
  }
 }
 function keydown(e){
  let k=e.key.toLowerCase();
  if(k==='escape'){
-  if(!menu.hidden)closeMenu();else if(arrange)deselect();else if(world!=='root'||mode!=='space')back();return
+  if(!menu.hidden)closeMenu();else if(building)endBuild();else if(arrange)deselect();else if(world!=='root'||mode!=='space')back();return
  }
  if(e.ctrlKey||e.altKey||e.metaKey||e.target.closest('input,textarea,video,audio'))return;
  if(k==='h'||k==='?'){help();return}
  if(k==='t'){travel();return}
+ if(k==='r'&&mode==='space'){rulesMenu();return}
  if(!menu.hidden)return;
+ if(k==='o'&&mode==='space'){startObserving();return}
  if(k==='f'){fullscreen();return}
  if(k==='home'){e.preventDefault();recenter();return}
  if(mode!=='space'&&!docMode())return;
@@ -1361,7 +1435,7 @@ function move(dt){
  if(!(u||v||w||ya||pi))return;
  cam.yaw+=ya*dt*1.28;cam.pitch=clamp(cam.pitch+pi*dt*1.23,-1.535,1.535);orient();
  let delta=add(add(mul(right,u),mul(forward,w)),[0,v,0]);
- cam.pos=add(cam.pos,mul(unit(delta),dt*(pressed.has('shift')?60:6.4)));quiet();later()
+ cam.pos=add(cam.pos,mul(unit(delta),dt*(pressed.has('shift')?60:6.4)*stride()));quiet();later()
 }
 // Layers retain camera poses and a dim, frozen view of the world outside.
 function capture(){
@@ -1373,20 +1447,26 @@ function activate(o,modifier){
 }
 function enter(o){
  let at=screenItems.find(s=>s.o===o);
- closeMenu();cancelDrag();pressed.clear();hover=null;selected=[];if(o.kind==='space'||o.kind==='collection')pulse(at?.x,at?.y);
- let image=capture();stack.push({from:world,image});ghost=image;
+ closeMenu();cancelDrag();pressed.clear();hover=null;selected=[];stopObserving();
+ // The object you chose expands: its own environment unfolds from it around you.
+ if(o.kind==='space'||o.kind==='collection')pulse(at?.x,at?.y,1750,1,glowOf(o),at?min(.5,at.h/H*1.4):.12);
+ stack.push({from:world});
  if(o.kind==='collection'||o.kind==='space'){
   if(!state.worlds[o.id])state.worlds[o.id]={name:o.name,items:[],cam:origin(),spots:[],color:(abs(hash(o.id))%81)-41};
-  state.trail.push(world);initSpace(o.id);save();return
+  state.trail.push(world);initSpace(o.id);if(G){G.formAt=performance.now()+380;G.formLen=2300}save();return
  }
  live=o;mode=o.kind;dirty=true;screenItems=[];$('labels').replaceChildren();$('where').firstElementChild.textContent=o.name;document.title=vault?'0ni · Private universe':'0ni · '+o.name;
- $('back').hidden=false;$('add').hidden=true;$('locator').hidden=true;
- viewer.hidden=!isDoc(o.kind);if(isDoc(o.kind)){openSheet();viewer.prepend(player)}player.hidden=false;hints();showContent(o,++token)
+ $('back').hidden=false;$('add').hidden=true;$('locator').hidden=true;$('observe').hidden=true;
+ viewer.hidden=!isDoc(o.kind);if(isDoc(o.kind)){openSheet(o);viewer.prepend(player)}player.hidden=false;hints();showContent(o,++token)
 }
 function back(){
  closeMenu();cancelDrag();pressed.clear();
  if(!stack.length)return;
- token++;let from=stack.pop().from,wasSpace=mode==='space';ghost=stack.length?stack.at(-1).image:null;sheet=null;
+ if(docMode()&&sheet&&!sheet.done){
+  if(!sheet.closing){sheet.closing=performance.now();let s=sheet;setTimeout(()=>{if(sheet===s){s.done=true;back()}},reduced?0:440)}
+  return
+ }
+ token++;let from=stack.pop().from,wasSpace=mode==='space',left=world;sheet=null;
  if(mode==='space')state.trail.pop();
  else{
   $('sound').hidden=false;if(mode==='sound'&&voices)stopTone();
@@ -1394,7 +1474,14 @@ function back(){
   if(objectURL)URL.revokeObjectURL(objectURL);objectURL=null;
   viewer.replaceChildren();viewer.hidden=true;player.replaceChildren();player.hidden=true;dock();live=null;
  }
- initSpace(from);if(wasSpace)pulse();save()
+ initSpace(from);
+ if(wasSpace){
+  // Leaving: the space you were in collapses back into its object, which stays where it was.
+  let o=space.items.find(i=>i.id===left),p=o&&camera(posOf(o)),q=p&&p[2]>.8?project(p):null;
+  if(G)G.formAt=0;
+  pulse(q?clamp(q[0],0,W):halfX,q?clamp(q[1],0,H):halfY,1300,2,o?glowOf(o):undefined,q&&o?min(.4,F/q[2]*(o.scale||1)/H*2):.12)
+ }
+ save()
 }
 function place(kind,name,more={},at=null){
  let o=obj(uid(),name,kind,at||safeSpot(),kind==='space'?.66:kind==='collection'?1.17:1.4,more);
@@ -1772,6 +1859,7 @@ function vaultForm(which=firstForm(),after=null){
    pass.value='';if(again)again.value='';name.value='';
    try{localStorage.setItem('0ni.hasSealed','1')}catch{}
    switchWorld(data,v);notice(create?'Private universe created':'Universe unlocked');
+   try{navigator.storage?.persist?.()}catch{}
    if(after)after()
   }catch(e){if(active())err.textContent='Could not access private storage. Check browser permissions and free space.'}
   finally{if(active()){go.disabled=false;go.textContent=create?'Create universe':'Unlock universe'}}
@@ -1793,7 +1881,7 @@ function switchWorld(data,v){
  $('drop').hidden=true;selected=[];arrange=false;stack=[];ghost=null;hover=null;warning('');
  under.clearRect(0,0,W,H);ctx.clearRect(0,0,W,H);
  state=data;vault=v;lastActive=Date.now();
- initSpace(state.current);rebuildTrail();vaultButton();pulse();
+ stopObserving();initSpace(state.current);rebuildTrail();vaultButton();pulse();if(G){G.formAt=performance.now()+300;G.formLen=2200}
  if(vault)activityTimer=setInterval(checkIdle,7000);
 }
 function lockVault(silent=false){

@@ -141,3 +141,22 @@ textarea{min-height:130px}
 .addr{display:flex;align-items:center;gap:8px;margin:4px 6px 14px}
 .addr code{flex:1;min-width:0;font:12px DM,monospace;color:#d6e6fb;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .addr .pill{height:34px;padding:0 14px;flex:none}
+.gpu #scene{background:none}
+#world{pointer-events:none}
+.gpu #shade{opacity:.5}
+#stage #deck{transform-origin:0 0;backface-visibility:hidden;-webkit-backface-visibility:hidden}
+header,footer,#deck{transition:opacity 1.1s}
+.observing #labels{opacity:0!important}
+.observing header,.observing footer,.observing #labels,.observing #deck,.observing #hint,.observing #selection{opacity:0!important;pointer-events:none!important}
+.observing #shade{opacity:.2}
+#menu.help{max-height:calc(100dvh - 110px);overflow-y:auto;overscroll-behavior:contain}
+.rule .sub{margin:14px 6px 8px}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin:0 4px}
+.seg button{height:32px;padding:0 13px;border-radius:20px;border:var(--line);font-size:13px;color:#cfdcee;background:#0a111e80}
+.seg button:hover{border-color:#cde7ff77}
+.seg button.on{background:#bfdcff2e;border-color:#d4ebffa8;color:#fff;box-shadow:0 0 16px #9ccbff22}
+.rule small{display:block;margin:8px 8px 0;font-size:12px}
+#selection{overflow-x:auto;scrollbar-width:none}
+#selection::-webkit-scrollbar{display:none}
+footer .flex{gap:10px}
+@media(max-width:760px){#where span{max-width:calc(100vw - 355px)}}
